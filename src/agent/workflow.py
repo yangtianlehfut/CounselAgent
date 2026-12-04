@@ -8,10 +8,13 @@ conversation uses a tool-free chat agent and bypasses all legal workflows.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
@@ -22,12 +25,12 @@ from src.agent.agents import (
     get_law_query_agent,
 )
 from src.agent.case_detail import (
-    CASE_DETAIL_OUTPUT_KEYS,
-    Intent,
-    case_detail_subgraph,
+    CaseDetailStatus,
+    Intent
 )
 from src.agent.prompts import LEGAL_AI_DISCLAIMER, UNSUPPORTED_CAUSE_NOTICE
 from src.agent.tools import LAW_QUERY_TOOLS
+from src.agent.utils import latest_ai_message
 from src.logger import get_logger
 
 
@@ -41,48 +44,16 @@ class AgentState(TypedDict, total=False):
     user_query: str
     intent: Intent
 
-    case_results: list[dict[str, Any]]
-
+    case_detail_status: CaseDetailStatus
     cause_name: str
     cause_supported: bool
-    core_factors: list[str]
-    missing_factors: list[str]
-    user_answers: dict[str, str]
-    synthesis: str
 
-    final_response: str
-
-
-NodeHandler = Callable[[AgentState], dict[str, Any]]
-
-
-def _message_content_to_text(content: Any) -> str:
-    """Extract text from a LangChain message content value."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-        return "\n".join(parts)
-    return str(content)
-
-
-def _latest_ai_message_text(messages: list[AnyMessage]) -> str | None:
-    """Return the latest final AI response text."""
-    for message in reversed(messages):
-        if isinstance(message, AIMessage) and not message.tool_calls:
-            text = _message_content_to_text(message.content).strip()
-            if text:
-                return text
-    return None
+NodeHandler = Callable[..., dict[str, Any]]
 
 
 def recognize_intent_node(state: AgentState) -> dict[str, Any]:
     """Recognize the legal workflow or ordinary conversation."""
+    logger.debug("recognize_intent_node called")
     agent = get_intent_agent()
     result = agent.invoke({"messages": state.get("messages", [])})
     if isinstance(result, dict):
@@ -109,26 +80,12 @@ def _unsupported_cause_note(state: AgentState) -> str | None:
 def default_chat_node(state: AgentState) -> dict[str, Any]:
     """Reply through a tool-free agent without using any workflow branch."""
     messages = list(state.get("messages", []))
-    if state.get("cause_supported") is False:
-        logger.info("Default chat answers an unsupported cause")
-
     result = get_default_chat_agent().invoke({"messages": messages})
 
-    reply = next(
-        (
-            message
-            for message in reversed(result.get("messages", []))
-            if isinstance(message, AIMessage)
-        ),
-        None,
-    )
-    if reply is None:
-        raise RuntimeError("Default chat agent returned no AI message")
-
-    logger.info("Default chat response generated")
+    result_messages = result.get("messages", [])
+    new_messages = result_messages[len(messages) :]
     return {
-        "messages": [reply],
-        "final_response": _message_content_to_text(reply.content),
+        "messages": new_messages,
     }
 
 
@@ -164,18 +121,20 @@ def comprehensive_analysis_node(state: AgentState) -> dict[str, Any]:
 
 
 def output_node(state: AgentState) -> dict[str, Any]:
-    model_response = _latest_ai_message_text(state.get("messages", []))
-    if not model_response:
-        raise RuntimeError("Output node received no model response")
+    messages = state.get("messages", [])
+    msg = latest_ai_message(messages)
 
-    body = model_response.rstrip()
+    tail_content = ""
     note = _unsupported_cause_note(state)
-    if note:
-        body = f"{body}\n\n{note}"
 
-    final_response = f"{body}\n\n---\n\n{LEGAL_AI_DISCLAIMER}"
+    if note:
+        tail_content += f"\n\n{note}"
+    tail_content += f"\n\n---{LEGAL_AI_DISCLAIMER}"
+
+    if msg:
+        msg.content += tail_content
     logger.info("Final response generated")
-    return {"final_response": final_response}
+    return {"messages": messages}
 
 
 def _route_by_intent(state: AgentState) -> str:
@@ -195,6 +154,7 @@ def _route_by_intent(state: AgentState) -> str:
 
 def _route_after_case_detail(state: AgentState) -> str:
     """Resume the feature that invoked the shared detail subgraph."""
+    status: CaseDetailStatus|None = state.get("case_detail_status")
     if state.get("cause_supported") is False:
         logger.info(
             "Cause of action %r is unsupported; fall back to default chat",
@@ -202,31 +162,53 @@ def _route_after_case_detail(state: AgentState) -> str:
         )
         return "default_chat"
 
+    # TODO use case detail
+    if status == "max_round":
+        logger.info("Case details incomplete; reach max round")
+        return "output"
+
+    if status == "ready":
+        logger.info("Case details complete")
+        return "output"
+
     if state.get("intent") == "case_search":
         return "case_search"
     return "comprehensive_analysis"
 
+@lru_cache(maxsize=1)
+def _case_detail_graph():
+    from src.agent.case_detail import build_case_detail_subgraph
+    return build_case_detail_subgraph()
 
-def complete_case_details_node(state: AgentState) -> dict[str, Any]:
-    """Invoke the subgraph with only conversation messages and intent."""
+def complete_case_details_node(
+    state: AgentState,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    """Run the stateful case-detail subgraph and expose only its public result."""
+    logger.debug("complete_case_details_node called")
     messages = state.get("messages", [])
     intent: Intent = state.get("intent", "case_analysis")
 
-    result = case_detail_subgraph.invoke(
+    result = _case_detail_graph().invoke(
         {
             "messages": messages,
             "intent": intent,
-        }
+        },
+        config=config,
     )
 
-    update = {
-        key: result[key]
-        for key in CASE_DETAIL_OUTPUT_KEYS
-        if key in result
+    status = result.get("case_detail_status")
+    factors = result.get("factors")
+    logger.debug("collected factors: \n %s", json.dumps(factors, ensure_ascii=False, indent=2))
+
+    cause_supported = result.get("cause_supported")
+
+    update: dict[str, Any] = {
+        "case_detail_status": status,
+        "cause_name": str(result.get("cause_name") or ""),
+        "cause_supported": cause_supported,
     }
 
-    # The subgraph is append-only for messages. Return only newly added
-    # messages so the parent's add_messages reducer does not re-add old ones.
     result_messages = result.get("messages", messages)
     new_messages = result_messages[len(messages) :]
     if new_messages:
@@ -263,7 +245,11 @@ def build_graph(
 
     workflow.add_edge(START, "recognize_intent")
 
-    workflow.add_conditional_edges("recognize_intent", _route_by_intent)
+    workflow.add_conditional_edges(
+        "recognize_intent",
+        _route_by_intent,
+        ["default_chat", "law_query", "case_detail"],
+    )
 
     workflow.add_conditional_edges("case_detail", _route_after_case_detail)
 

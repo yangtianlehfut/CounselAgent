@@ -48,7 +48,7 @@ class DeepSeekProvider(BaseLLMProvider):
         return ChatDeepSeek(
             model='deepseek-flash',
             temperature=0.8,
-            max_tokens=1024,
+            max_tokens=4096,
             **extra_model_kwargs,
         )
 

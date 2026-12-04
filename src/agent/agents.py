@@ -5,23 +5,29 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolCallRequest, wrap_tool_call
 from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field
 
 from src.agent.case_detail import Intent
 from src.agent.prompts import (
     CAUSE_ANALYSIS_SYSTEM_PROMPT,
     CASE_ANALYSIS_SYSTEM_PROMPT,
     CASE_SEARCH_SYSTEM_PROMPT,
+    CORE_FACTOR_ASK_SYSTEM_PROMPT,
+    CORE_FACTOR_SYSTEM_PROMPT,
     DEFAULT_CHAT_SYSTEM_PROMPT,
     INTENT_SYSTEM_PROMPT,
     LAW_QUERY_SYSTEM_PROMPT,
+)
+from src.agent.schemas import (
+    build_cause_analysis_schema,
+    build_core_factor_schema,
 )
 from src.llm import LLMScenario, get_chat_model
 from src.logger import get_logger
@@ -56,9 +62,6 @@ def get_default_chat_agent():
     )
 
 
-OTHER_CAUSE_OF_ACTION = "其他"
-
-
 def _format_supported_causes(crimes: Sequence[dict[str, Any]]) -> str:
     """Render supported causes and their constituent factors for the prompt."""
     blocks: list[str] = []
@@ -77,26 +80,6 @@ def _format_supported_causes(crimes: Sequence[dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
-def _build_cause_analysis_schema(crime_names: Sequence[str]) -> type[BaseModel]:
-    """Build the decision schema, constraining cause names via Literal."""
-    allowed_cause = Literal[(*crime_names, OTHER_CAUSE_OF_ACTION)]
-    return create_model(
-        "CauseAnalysisDecision",
-        cause_name=(
-            allowed_cause,
-            Field(description="当前支持的案由名称；都不匹配时填“其他”"),
-        ),
-        most_likely_cause=(
-            str,
-            Field(
-                default="",
-                description="未命中支持范围时，你认为本案最可能的规范案由名称；命中时留空",
-            ),
-        ),
-        reason=(str, Field(description="认定依据或未命中原因，不超过40字")),
-    )
-
-
 @lru_cache(maxsize=1)
 def get_cause_analysis_agent():
     """Return the structured-output agent used for cause recognition."""
@@ -108,7 +91,7 @@ def get_cause_analysis_agent():
         model=get_chat_model(LLMScenario.CAUSE_ANALYSIS),
         system_prompt=system_prompt,
         response_format=ToolStrategy(
-            schema=_build_cause_analysis_schema(
+            schema=build_cause_analysis_schema(
                 [crime["name"] for crime in crimes]
             )
         ),
@@ -116,7 +99,84 @@ def get_cause_analysis_agent():
     )
 
 
-@lru_cache(maxsize=1)
+def _format_core_factors(factors: Sequence[tuple[str, str]]) -> str:
+    """Render the core-factor names and explanations for the prompt."""
+    blocks: list[str] = []
+    for keyword, question in factors:
+        lines = [f"### {keyword}"]
+        question = (question or "").strip()
+        if question:
+            lines.append(f"- 解释：{question}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _format_partial_core_factors(
+    factors: Sequence[tuple[str, str, str]],
+) -> str:
+    """Render partially answered factors together with their current answers."""
+    blocks: list[str] = []
+    for keyword, question, answer in factors:
+        lines = [f"### {keyword}"]
+        question = (question or "").strip()
+        answer = (answer or "").strip()
+        if question:
+            lines.append(f"- 解释：{question}")
+        lines.append(f"- 当前已收集到的回答：{answer or '暂无明确回答'}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def get_core_factor_agent(
+    cause_name: str,
+    missing_factors: tuple[tuple[str, str], ...],
+    partial_factors: tuple[tuple[str, str, str], ...],
+):
+    """Return the agent that marks each core factor's status."""
+    needed_keywords = []
+    for f in missing_factors:
+        needed_keywords.append(f[0])
+    for f in partial_factors:
+        needed_keywords.append(f[0])
+
+    system_prompt = CORE_FACTOR_SYSTEM_PROMPT.format(
+        cause_name=cause_name,
+        missing_factors=_format_core_factors(missing_factors) or "（无）",
+        partial_factors=_format_partial_core_factors(partial_factors) or "（无）",
+    )
+    return create_agent(
+        model=get_chat_model(LLMScenario.CAUSE_ANALYSIS),
+        system_prompt=system_prompt,
+        response_format=ToolStrategy(
+            schema=build_core_factor_schema(needed_keywords)
+        ),
+        name="core_factor_agent",
+    )
+
+
+def get_core_factor_ask_agent(
+    cause_name: str,
+    missing_factors: tuple[tuple[str, str], ...],
+    partial_factors: tuple[tuple[str, str, str], ...],
+):
+    """Return the agent that asks the user for the still-missing factors.
+
+    Not cached: the factor descriptions embed the partial answers known so far,
+    so the prompt changes on every turn.
+    """
+    system_prompt = CORE_FACTOR_ASK_SYSTEM_PROMPT.format(
+        cause_name=cause_name,
+        missing_factors=_format_core_factors(missing_factors) or "（无）",
+        partial_factors=_format_partial_core_factors(partial_factors) or "（无）",
+    )
+    return create_agent(
+        model=get_chat_model(LLMScenario.CAUSE_ANALYSIS),
+        tools=[],
+        system_prompt=system_prompt,
+        name="core_factor_ask_agent",
+    )
+
+
 def get_law_query_agent(tools: Sequence[Any] = ()):
     """Build an agent that may only receive law-query tools."""
     middleware = []
@@ -134,7 +194,7 @@ def get_law_query_agent(tools: Sequence[Any] = ()):
         middleware=middleware,
     )
 
-@lru_cache(maxsize=1)
+
 def get_case_search_agent(tools: Sequence[Any] = ()):
     """Build an agent that may only receive case-search tools."""
     return create_agent(
@@ -144,7 +204,7 @@ def get_case_search_agent(tools: Sequence[Any] = ()):
         name="case_search_agent",
     )
 
-@lru_cache(maxsize=1)
+
 def get_case_analysis_agent(tools: Sequence[Any] = ()):
     """Build an agent that may receive law and case retrieval tools."""
     return create_agent(

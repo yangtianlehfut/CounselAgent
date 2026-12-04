@@ -23,4 +23,7 @@ class Config:
     VECTOR_RECALL_WEIGHT = 1   # 语义路在 RRF 融合中的权重
     TAG_RECALL_WEIGHT = 1      # 标签路在 RRF 融合中的权重
 
+    # 案件细节完善：向用户追补核心因素的最大轮次
+    MAX_CLARIFY_ROUNDS = int(os.getenv("MAX_CLARIFY_ROUNDS", 5))
+
 config = Config()
