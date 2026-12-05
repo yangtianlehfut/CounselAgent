@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict, cast, get_args
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
@@ -11,6 +11,7 @@ from langgraph.types import interrupt
 
 from pydantic import BaseModel
 
+from src.agent.schemas import FactorStatus
 from src.agent.utils import latest_ai_message, message_text
 from src.config import config
 from src.logger import get_logger
@@ -29,10 +30,12 @@ class Factor(TypedDict):
     - missing：尚未收集到任何信息
     - partial：只收集到部分线索
     - complete：该要素已问清
+    - deferred：缺失的信息要等将来才能知道，当前无法收集完整
     """
     description: str
     answer: str
-    status: Literal["missing", "partial", "complete"]
+    reason: str
+    status: FactorStatus
 
 class CaseDetailState(TypedDict, total=False):
     """State owned by the case-detail subgraph.
@@ -135,17 +138,36 @@ def _build_default_factor_states(
         keyword: {
             "description": description,
             "answer": "",
+            "reason": "",
             "status": "missing",
         }
         for keyword, description in factor_pairs
     }
 
 
+_FACTOR_STATUSES = frozenset(get_args(FactorStatus))
+
+
+def _normalize_factor_status(raw_status: Any, answer: str) -> FactorStatus:
+    """Coerce the model-reported status into a valid factor status.
+
+    没有答案时不允许标记为 complete/partial（视为 missing）；deferred 表示
+    该信息只能等将来才知道，允许没有答案也保持 deferred。
+    """
+    status = str(raw_status or "").strip()
+    if status not in _FACTOR_STATUSES:
+        status = "missing"
+    if status in {"complete", "partial"} and not answer:
+        status = "missing"
+    return cast(FactorStatus, status)
+
+
 def get_core_factors_node(state: CaseDetailState) -> dict[str, Any]:
     """Collect what the user has already answered for each core factor.
 
     尚未收集到信息的要素状态为 ``missing``（默认状态）；已提到部分线索的
-    保存在 ``factor_states`` 中并标记为 ``partial``。
+    标记为 ``partial``；已问清的为 ``complete``；需要等将来才能知道、
+    当前无法收集的为 ``deferred``。
     """
     # Imported lazily for the same reason as ``cause_analysis_node``.
     from src.agent.agents import get_core_factor_agent
@@ -164,7 +186,7 @@ def get_core_factors_node(state: CaseDetailState) -> dict[str, Any]:
         (k, v["description"]) for k, v in factors.items() if v["status"] == "missing"
     )
     partial_factor_pairs = tuple(
-        (k, v["description"], v["answer"])
+        (k, v["description"], v["answer"], v["reason"])
         for k, v in factors.items()
         if v["status"] == "partial"
     )
@@ -190,22 +212,25 @@ def get_core_factors_node(state: CaseDetailState) -> dict[str, Any]:
             if not isinstance(item, dict):
                 continue
 
-            keyword = str(item.get("keyword")).strip()
+            keyword = str(item.get("keyword") or "").strip()
             answer = str(item.get("answer") or "").strip()
-            complete = bool(item.get("complete")) and answer
+            status = _normalize_factor_status(item.get("status"), answer)
             reason = str(item.get("reason") or "")
             logger.debug(
-                "Core factor %r: answer=%r complete=%s reason=%r",
+                "New Core factor %r: answer=%r status=%s reason=%r",
                 keyword,
                 answer,
-                complete,
+                status,
                 reason,
             )
 
             if keyword in factors:
+                if status == "missing":
+                    continue
                 f: Factor = factors[keyword]
                 f["answer"] = answer
-                f["status"] = "complete" if complete else "partial"
+                f["reason"] = reason
+                f["status"] = status
     else:
         logger.warning(
             "Core-factor agent returned an unexpected result; "
@@ -213,13 +238,17 @@ def get_core_factors_node(state: CaseDetailState) -> dict[str, Any]:
             result,
         )
 
+    for item in factors.values():
+        if item["status"] in {"missing", "partial"}:
+            logger.debug(f">>> {item}")
+
     missing_factor_pairs = tuple(
         (k, v["description"])
         for k, v in factors.items()
         if v["status"] == "missing"
     )
     partial_factor_pairs = tuple(
-        (k, v["description"], v["answer"])
+        (k, v["description"], v["answer"], v["reason"])
         for k, v in factors.items()
         if v["status"] == "partial"
     )
@@ -230,6 +259,12 @@ def get_core_factors_node(state: CaseDetailState) -> dict[str, Any]:
     clarify_round = int(state.get("clarify_round") or 0)
     if clarify_round >= config.MAX_CLARIFY_ROUNDS:
         return {"factors": factors, "case_detail_status": "max_round", "clarify_round": 0}
+
+    ask_limit = max(1, config.ASK_FACTORS_NUMS_EACH_ROUND)
+    missing_factor_pairs = missing_factor_pairs[:ask_limit]
+    partial_factor_pairs = partial_factor_pairs[
+        : max(0, ask_limit - len(missing_factor_pairs))
+    ]
 
     question = _get_ask_question(cause_name, missing_factor_pairs, partial_factor_pairs, messages)
     messages.append(AIMessage(content=question))
@@ -261,6 +296,7 @@ def ask_missing_factors_node(state: CaseDetailState) -> dict[str, Any]:
     question = (state.get("clarification_question") or "").strip()
     ask_round = int(state.get("clarify_round") or 0)
 
+    logger.debug(f"ask round: {ask_round}")
     answer = interrupt(question)
 
     return {

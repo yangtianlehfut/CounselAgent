@@ -112,17 +112,20 @@ def _format_core_factors(factors: Sequence[tuple[str, str]]) -> str:
 
 
 def _format_partial_core_factors(
-    factors: Sequence[tuple[str, str, str]],
+    factors: Sequence[tuple[str, str, str, str]],
 ) -> str:
-    """Render partially answered factors together with their current answers."""
+    """Render partially answered factors with their answers and open points."""
     blocks: list[str] = []
-    for keyword, question, answer in factors:
+    for keyword, question, answer, reason in factors:
         lines = [f"### {keyword}"]
         question = (question or "").strip()
         answer = (answer or "").strip()
+        reason = (reason or "").strip()
         if question:
             lines.append(f"- 解释：{question}")
         lines.append(f"- 当前已收集到的回答：{answer or '暂无明确回答'}")
+        if reason:
+            lines.append(f"- 上一轮询问进展和「尚不明确之处」：{reason}")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -130,7 +133,7 @@ def _format_partial_core_factors(
 def get_core_factor_agent(
     cause_name: str,
     missing_factors: tuple[tuple[str, str], ...],
-    partial_factors: tuple[tuple[str, str, str], ...],
+    partial_factors: tuple[tuple[str, str, str, str], ...],
 ):
     """Return the agent that marks each core factor's status."""
     needed_keywords = []
@@ -157,7 +160,7 @@ def get_core_factor_agent(
 def get_core_factor_ask_agent(
     cause_name: str,
     missing_factors: tuple[tuple[str, str], ...],
-    partial_factors: tuple[tuple[str, str, str], ...],
+    partial_factors: tuple[tuple[str, str, str, str], ...],
 ):
     """Return the agent that asks the user for the still-missing factors.
 
@@ -170,7 +173,7 @@ def get_core_factor_ask_agent(
         partial_factors=_format_partial_core_factors(partial_factors) or "（无）",
     )
     return create_agent(
-        model=get_chat_model(LLMScenario.CAUSE_ANALYSIS),
+        model=get_chat_model(LLMScenario.ASK_MISSING_FACTORS),
         tools=[],
         system_prompt=system_prompt,
         name="core_factor_ask_agent",

@@ -29,6 +29,7 @@ class LLMScenario(StrEnum):
     CASE_ANALYSIS = "case_analysis"
     SUMMARIZATION = "summarization"
     CAUSE_ANALYSIS = "cause_analysis"
+    ASK_MISSING_FACTORS = "ask_missing_factors"
 
 
 SCENARIO_PROVIDERS: dict[LLMScenario, type[BaseLLMProvider]] = {
@@ -39,6 +40,7 @@ SCENARIO_PROVIDERS: dict[LLMScenario, type[BaseLLMProvider]] = {
     LLMScenario.CASE_ANALYSIS: LocalVLLMProvider,
     LLMScenario.SUMMARIZATION: LocalVLLMProvider,
     LLMScenario.CAUSE_ANALYSIS: DeepSeekNonThinkingProvider,
+    LLMScenario.ASK_MISSING_FACTORS: DeepSeekProvider,
 }
 
 

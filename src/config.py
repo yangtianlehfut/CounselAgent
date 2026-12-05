@@ -25,5 +25,7 @@ class Config:
 
     # 案件细节完善：向用户追补核心因素的最大轮次
     MAX_CLARIFY_ROUNDS = int(os.getenv("MAX_CLARIFY_ROUNDS", 5))
+    # 每轮追问的因素个数
+    ASK_FACTORS_NUMS_EACH_ROUND = int(os.getenv("ASK_FACTORS_NUMS_EACH_ROUND", 3))
 
 config = Config()
