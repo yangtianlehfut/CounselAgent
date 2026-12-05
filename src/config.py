@@ -23,6 +23,13 @@ class Config:
     VECTOR_RECALL_WEIGHT = 1   # 语义路在 RRF 融合中的权重
     TAG_RECALL_WEIGHT = 1      # 标签路在 RRF 融合中的权重
 
+    # 检索画像标签数量与自定义标签长度约束
+    MIN_TAG_COUNT = int(os.getenv("MIN_TAG_COUNT", 3))
+    MAX_TAG_COUNT = int(os.getenv("MAX_TAG_COUNT", 6))
+    MAX_CUSTOM_TAG_COUNT = int(os.getenv("MAX_CUSTOM_TAG_COUNT", 2))
+    MIN_TAG_LENGTH = int(os.getenv("MIN_TAG_LENGTH", 2))
+    MAX_TAG_LENGTH = int(os.getenv("MAX_TAG_LENGTH", 6))
+
     # 案件细节完善：向用户追补核心因素的最大轮次
     MAX_CLARIFY_ROUNDS = int(os.getenv("MAX_CLARIFY_ROUNDS", 5))
     # 每轮追问的因素个数

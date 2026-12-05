@@ -47,5 +47,20 @@ class CrimeDBRetriever(BaseDBRetriever):
             if row["keyword"] is not None
         ]
 
+    @lru_cache(maxsize=10)
+    def get_tags(self, crime_name: str) -> List[str]:
+        sql = """
+        SELECT t.tag_name
+        FROM crime AS c
+        LEFT JOIN crime_fact_tag AS t ON t.crime_id = c.id
+        WHERE c.name = ?
+        ORDER BY t.id
+        """
+        rows = super()._query(sql, (crime_name,))
+        if not rows:
+            raise CrimeNotFoundError(crime_name)
+
+        return [row["tag_name"] for row in rows if row["tag_name"] is not None]
+        
 
 crime_db_retriever = CrimeDBRetriever()

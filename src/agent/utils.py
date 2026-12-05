@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage
@@ -37,3 +38,28 @@ def latest_ai_text(messages: list[AnyMessage] | None) -> str | None:
     """Return the text of the latest final AI message."""
     reply = latest_ai_message(messages)
     return message_text(reply.content) if reply is not None else None
+
+
+def normalize_string_list(
+    values: Sequence[Any],
+    *,
+    allowed_values: set[str] | None = None,
+    excluded_values: set[str] | None = None,
+    max_count: int | None = None,
+) -> list[str]:
+    """Strip, deduplicate, filter, and truncate a sequence of strings."""
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw_value in values:
+        value = str(raw_value or "").strip()
+        if not value or value in seen:
+            continue
+        if allowed_values is not None and value not in allowed_values:
+            continue
+        if excluded_values is not None and value in excluded_values:
+            continue
+        if max_count is not None and len(normalized) >= max_count:
+            break
+        seen.add(value)
+        normalized.append(value)
+    return normalized

@@ -11,27 +11,28 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from functools import lru_cache
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Sequence, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from pydantic import BaseModel
 
 from src.agent.agents import (
     IntentDecision,
+    get_case_retrieval_profile_agent,
     get_default_chat_agent,
     get_intent_agent,
     get_law_query_agent,
 )
-from src.agent.case_detail import (
-    CaseDetailStatus,
-    Intent
-)
+from src.agent.case_detail import CaseDetailStatus, Intent, Factor
 from src.agent.prompts import LEGAL_AI_DISCLAIMER, UNSUPPORTED_CAUSE_NOTICE
 from src.agent.tools import LAW_QUERY_TOOLS
-from src.agent.utils import latest_ai_message
+from src.agent.utils import latest_ai_message, normalize_string_list
+from src.config import config
 from src.logger import get_logger
+from src.retriever.crime_db_retriever import crime_db_retriever
 
 
 logger = get_logger(__name__)
@@ -41,12 +42,14 @@ class AgentState(TypedDict, total=False):
     """Shared state passed between workflow nodes."""
 
     messages: Annotated[list[AnyMessage], add_messages]
-    user_query: str
+    rewritten_query: str
+    tags: list[str]
     intent: Intent
 
     case_detail_status: CaseDetailStatus
     cause_name: str
     cause_supported: bool
+    factors: dict[str, Factor]
 
 NodeHandler = Callable[..., dict[str, Any]]
 
@@ -154,7 +157,6 @@ def _route_by_intent(state: AgentState) -> str:
 
 def _route_after_case_detail(state: AgentState) -> str:
     """Resume the feature that invoked the shared detail subgraph."""
-    status: CaseDetailStatus|None = state.get("case_detail_status")
     if state.get("cause_supported") is False:
         logger.info(
             "Cause of action %r is unsupported; fall back to default chat",
@@ -162,18 +164,15 @@ def _route_after_case_detail(state: AgentState) -> str:
         )
         return "default_chat"
 
-    # TODO use case detail
-    if status == "max_round":
-        logger.info("Case details incomplete; reach max round")
-        return "output"
+    return "build_case_retrieval_profile"
 
-    if status == "ready":
-        logger.info("Case details complete")
-        return "output"
 
+def _route_after_retrieval_profile(state: AgentState) -> str:
+    """Resume the case feature after building its retrieval conditions."""
     if state.get("intent") == "case_search":
         return "case_search"
     return "comprehensive_analysis"
+
 
 @lru_cache(maxsize=1)
 def _case_detail_graph():
@@ -197,24 +196,88 @@ def complete_case_details_node(
         config=config,
     )
 
-    status = result.get("case_detail_status")
     factors = result.get("factors")
     logger.debug("collected factors: \n %s", json.dumps(factors, ensure_ascii=False, indent=2))
 
     cause_supported = result.get("cause_supported")
 
-    update: dict[str, Any] = {
-        "case_detail_status": status,
+    return {
         "cause_name": str(result.get("cause_name") or ""),
         "cause_supported": cause_supported,
+        "factors": factors,
     }
 
-    result_messages = result.get("messages", messages)
-    new_messages = result_messages[len(messages) :]
-    if new_messages:
-        update["messages"] = new_messages
+def _merge_retrieval_tags(
+    preset_tags: Sequence[Any],
+    custom_tags: Sequence[Any],
+) -> list[str]:
+    """Merge tags while prioritising presets and enforcing the total limit."""
+    merged = normalize_string_list(
+        preset_tags,
+        max_count=config.MAX_TAG_COUNT,
+    )
+    remaining_slots = min(
+        config.MAX_CUSTOM_TAG_COUNT,
+        config.MAX_TAG_COUNT - len(merged),
+    )
+    if remaining_slots > 0:
+        merged.extend(
+            normalize_string_list(
+                custom_tags,
+                excluded_values=set(merged),
+                max_count=remaining_slots,
+            )
+        )
+    return merged
 
-    return update
+
+def build_case_retrieval_profile_node(state: AgentState) -> dict[str, Any]:
+    """Build the semantic query and tag filters for similar-case retrieval."""
+    cause_name = (state.get("cause_name") or "").strip()
+    if not cause_name:
+        raise ValueError("Cannot build a retrieval profile without a cause name")
+
+    configured_tags = crime_db_retriever.get_tags(cause_name)
+    allowed_tags = set(configured_tags)
+    factors = state.get("factors") or {}
+    messages = list(state.get("messages", []))
+
+    result = get_case_retrieval_profile_agent(
+        cause_name,
+        configured_tags,
+        factors,
+    ).invoke({"messages": messages})
+    decision = result.get("structured_response") if isinstance(result, dict) else None
+    if not isinstance(decision, BaseModel):
+        raise RuntimeError(
+            "Case retrieval profile agent returned an unexpected result"
+        )
+
+    decision_data = decision.model_dump()
+    rewritten_query = str(decision_data.get("rewritten_query") or "").strip()
+    if not rewritten_query:
+        raise RuntimeError("Case retrieval profile agent returned an empty query")
+
+    raw_preset_tags = decision_data.get("preset_tags") or []
+    raw_custom_tags = decision_data.get("custom_tags") or []
+    preset_tags = normalize_string_list(
+        raw_preset_tags,
+        allowed_values=allowed_tags,
+    )
+    custom_tags = normalize_string_list(
+        raw_custom_tags,
+        excluded_values=allowed_tags | set(preset_tags),
+        max_count=config.MAX_CUSTOM_TAG_COUNT,
+    )
+    tags = _merge_retrieval_tags(preset_tags, custom_tags)
+
+    logger.debug(
+        f"Case retrieval profile built: \n cause={cause_name} \n tags={tags} \n rewritten_query={rewritten_query}"
+    )
+    return {
+        "rewritten_query": rewritten_query,
+        "tags": tags,
+    }
 
 
 def build_graph(
@@ -233,6 +296,7 @@ def build_graph(
         "default_chat": default_chat_node,
         "law_query": law_query_node,
         "case_detail": complete_case_details_node,
+        "build_case_retrieval_profile": build_case_retrieval_profile_node,
         "case_search": case_search_node,
         "comprehensive_analysis": comprehensive_analysis_node,
         "output": output_node,
@@ -251,7 +315,16 @@ def build_graph(
         ["default_chat", "law_query", "case_detail"],
     )
 
-    workflow.add_conditional_edges("case_detail", _route_after_case_detail)
+    workflow.add_conditional_edges(
+        "case_detail",
+        _route_after_case_detail,
+        ["default_chat", "build_case_retrieval_profile"],
+    )
+    workflow.add_conditional_edges(
+        "build_case_retrieval_profile",
+        _route_after_retrieval_profile,
+        ["case_search", "comprehensive_analysis"],
+    )
 
     workflow.add_edge("default_chat", "output")
     workflow.add_edge("law_query", "output")

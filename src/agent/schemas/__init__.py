@@ -5,8 +5,10 @@ from src.agent.schemas.cause_analysis import (
     build_cause_analysis_schema,
 )
 from src.agent.schemas.core_factor import FactorStatus, build_core_factor_schema
+from src.agent.schemas.retrieval_profile import CaseRetrievalProfile
 
 __all__ = [
+    "CaseRetrievalProfile",
     "OTHER_CAUSE_OF_ACTION",
     "FactorStatus",
     "build_cause_analysis_schema",
