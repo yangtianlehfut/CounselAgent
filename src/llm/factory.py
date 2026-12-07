@@ -38,7 +38,7 @@ SCENARIO_PROVIDERS: dict[LLMScenario, type[BaseLLMProvider]] = {
     LLMScenario.DEFAULT: DeepSeekProvider,
     LLMScenario.INTENT: DeepSeekNonThinkingProvider,
     LLMScenario.LAW_QUERY: DeepSeekProvider,
-    LLMScenario.CASE_SEARCH: LocalVLLMProvider,
+    LLMScenario.CASE_SEARCH: DeepSeekProvider,
     LLMScenario.CASE_ANALYSIS: LocalVLLMProvider,
     LLMScenario.SUMMARIZATION: LocalVLLMProvider,
     LLMScenario.EXTRACT_CORE_FACTORS: DeepSeekNonThinkingProvider,

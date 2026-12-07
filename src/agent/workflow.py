@@ -11,9 +11,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from functools import lru_cache
-from typing import Annotated, Any, Sequence, TypedDict
+from typing import Annotated, Any, Sequence, TypedDict, List
 
-from langchain_core.messages import AIMessage, AnyMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from src.agent.agents import (
     IntentDecision,
     get_case_retrieval_profile_agent,
+    get_case_search_result_agent,
     get_default_chat_agent,
     get_intent_agent,
     get_law_query_agent,
@@ -32,6 +33,7 @@ from src.agent.tools import LAW_QUERY_TOOLS
 from src.agent.utils import latest_ai_message, normalize_string_list
 from src.config import config
 from src.logger import get_logger
+from src.retriever.judgment_db_retriever import judgment_db_retriever, JudgmentRecord
 from src.retriever.crime_db_retriever import crime_db_retriever
 
 
@@ -50,6 +52,7 @@ class AgentState(TypedDict, total=False):
     cause_name: str
     cause_supported: bool
     factors: dict[str, Factor]
+    similar_cases: list[dict[str, Any]]
 
 NodeHandler = Callable[..., dict[str, Any]]
 
@@ -108,12 +111,53 @@ def law_query_node(state: AgentState) -> dict[str, Any]:
     return {"messages": new_messages}
 
 
+def _filter_judgment_record(record: JudgmentRecord) -> dict[str, Any]:
+    """Keep only the fields the LLM needs to present a similar case."""
+    metadata = record.get("metadata") or {}
+    tags = metadata.get("tags") or []
+    return {
+        "案例编号": record.get("id") or "",
+        "案件名称": metadata.get("case_name") or "",
+        "案由": metadata.get("cause") or "",
+        "裁判结果": metadata.get("judgment_result") or "",
+        "标签": "、".join(str(tag) for tag in tags) if isinstance(tags, list) else str(tags),
+        "案情摘要": record.get("document") or "",
+    }
+
+
 def case_search_node(state: AgentState) -> dict[str, Any]:
     """Answer a case query using an agent restricted to case-search tools."""
-    # TODO: Bind a model that can call only the case-search tool. It may answer
-    # directly without a tool call, then populate state["case_results"] or a
-    # direct response. Never expose law-search tools in this branch.
-    return {}
+    query = state.get("rewritten_query") or ""
+    tags = state.get("tags") or []
+    cause_name = state.get("cause_name") or ""
+
+    logger.debug(f"Case search hybrid with query: {query}\n tags: {tags}")
+    judgments: List[JudgmentRecord] = judgment_db_retriever.query_judgments_hybrid(
+        query, cause_name, tags
+    )
+    logger.debug("Judgments retrieved %s", judgments)
+
+    filtered_results = [_filter_judgment_record(record) for record in judgments]
+    results_json = json.dumps(filtered_results, ensure_ascii=False, indent=2)
+
+    messages = list(state.get("messages", []))
+    messages.append(
+        HumanMessage(
+            content=(
+                "以下是从类案库检索到的候选类案（JSON），请整理成直接给用户阅读的类案检索结果：\n"
+                f"{results_json}"
+            )
+        )
+    )
+    result = get_case_search_result_agent().invoke({"messages": messages})
+
+    result_messages = result.get("messages", [])
+    new_messages = result_messages[len(messages) :]
+    if not new_messages:
+        raise RuntimeError("Case search result agent returned no new messages")
+
+    logger.info("Case search result generated for %s judgments", len(filtered_results))
+    return {"messages": new_messages, "similar_cases": filtered_results}
 
 
 def comprehensive_analysis_node(state: AgentState) -> dict[str, Any]:

@@ -19,7 +19,7 @@ from src.agent.prompts import (
     CAUSE_ANALYSIS_SYSTEM_PROMPT,
     CASE_ANALYSIS_SYSTEM_PROMPT,
     CASE_RETRIEVAL_PROFILE_SYSTEM_PROMPT,
-    CASE_SEARCH_SYSTEM_PROMPT,
+    CASE_SEARCH_RESULT_SYSTEM_PROMPT,
     CORE_FACTOR_ASK_SYSTEM_PROMPT,
     CORE_FACTOR_SYSTEM_PROMPT,
     DEFAULT_CHAT_SYSTEM_PROMPT,
@@ -244,13 +244,12 @@ def get_law_query_agent(tools: Sequence[Any] = ()):
     )
 
 
-def get_case_search_agent(tools: Sequence[Any] = ()):
-    """Build an agent that may only receive case-search tools."""
+def get_case_search_result_agent():
+    """Return the tool-free agent that presents retrieved similar cases."""
     return create_agent(
         model=get_chat_model(LLMScenario.CASE_SEARCH),
-        tools=list(tools),
-        system_prompt=CASE_SEARCH_SYSTEM_PROMPT,
-        name="case_search_agent",
+        system_prompt=CASE_SEARCH_RESULT_SYSTEM_PROMPT,
+        name="case_search_result_agent",
     )
 
 
