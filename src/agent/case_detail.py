@@ -258,6 +258,7 @@ def get_core_factors_node(state: CaseDetailState) -> dict[str, Any]:
 
     clarify_round = int(state.get("clarify_round") or 0)
     if clarify_round >= config.MAX_CLARIFY_ROUNDS:
+        logger.warning("Reached max clarify_round limit")
         return {"factors": factors, "case_detail_status": "max_round", "clarify_round": 0}
 
     ask_limit = max(1, config.ASK_FACTORS_NUMS_EACH_ROUND)

@@ -33,8 +33,11 @@ def build_core_factor_schema(keywords: Sequence[str]) -> type[BaseModel]:
             FactorStatus,
             Field(
                 description=(
-                    "该要素的收集状态：complete=已问清；missing=完全缺失；"
-                    "partial=只收集到部分线索；deferred=该信息要等将来才能知道，当前无法收集完整"
+                    "complete：该要素已问清，或用户已明确表示记不清、忘记、不愿说；"
+                    "partial：缺失部分用户本人能够回答，继续追问可获得新信息；"
+                    "deferred：缺失部分由外部主体提供，用户本人当前无法知道，继续追问用户也拿不到新信息；"
+                    "missing：完全缺失（完全没有信息的事项不输出即可，默认就是 missing）。"
+                    "二者不得混用：继续追问用户可能得到答案的，不得标 deferred；追问也拿不到的，不得标 partial。"
                 )
             ),
         ),

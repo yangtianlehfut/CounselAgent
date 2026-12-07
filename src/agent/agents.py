@@ -151,7 +151,7 @@ def get_core_factor_agent(
         partial_factors=_format_partial_core_factors(partial_factors) or "（无）",
     )
     return create_agent(
-        model=get_chat_model(LLMScenario.CAUSE_ANALYSIS),
+        model=get_chat_model(LLMScenario.EXTRACT_CORE_FACTORS),
         system_prompt=system_prompt,
         response_format=ToolStrategy(
             schema=build_core_factor_schema(needed_keywords)
