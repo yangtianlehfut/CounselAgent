@@ -23,6 +23,7 @@ from src.agent.agents import (
     IntentDecision,
     get_case_retrieval_profile_agent,
     get_case_search_result_agent,
+    get_comprehensive_analysis_agent,
     get_default_chat_agent,
     get_intent_agent,
     get_law_query_agent,
@@ -30,6 +31,7 @@ from src.agent.agents import (
 from src.agent.case_detail import CaseDetailStatus, Intent, Factor
 from src.agent.prompts import LEGAL_AI_DISCLAIMER, UNSUPPORTED_CAUSE_NOTICE
 from src.agent.tools import LAW_QUERY_TOOLS
+from src.agent.format import filter_judgment_record
 from src.agent.utils import latest_ai_message, normalize_string_list
 from src.config import config
 from src.logger import get_logger
@@ -111,22 +113,8 @@ def law_query_node(state: AgentState) -> dict[str, Any]:
     return {"messages": new_messages}
 
 
-def _filter_judgment_record(record: JudgmentRecord) -> dict[str, Any]:
-    """Keep only the fields the LLM needs to present a similar case."""
-    metadata = record.get("metadata") or {}
-    tags = metadata.get("tags") or []
-    return {
-        "案例编号": record.get("id") or "",
-        "案件名称": metadata.get("case_name") or "",
-        "案由": metadata.get("cause") or "",
-        "裁判结果": metadata.get("judgment_result") or "",
-        "标签": "、".join(str(tag) for tag in tags) if isinstance(tags, list) else str(tags),
-        "案情摘要": record.get("document") or "",
-    }
-
-
 def case_search_node(state: AgentState) -> dict[str, Any]:
-    """Answer a case query using an agent restricted to case-search tools."""
+    """Retrieve similar cases and store the filtered records in state."""
     query = state.get("rewritten_query") or ""
     tags = state.get("tags") or []
     cause_name = state.get("cause_name") or ""
@@ -137,15 +125,23 @@ def case_search_node(state: AgentState) -> dict[str, Any]:
     )
     logger.debug("Judgments retrieved %s", judgments)
 
-    filtered_results = [_filter_judgment_record(record) for record in judgments]
-    results_json = json.dumps(filtered_results, ensure_ascii=False, indent=2)
+    similar_cases = [filter_judgment_record(record) for record in judgments]
+    logger.info("Case search retrieved %s judgments", len(similar_cases))
+    return {"similar_cases": similar_cases}
+
+
+def case_search_result_node(state: AgentState) -> dict[str, Any]:
+    """Present the retrieved similar cases as a user-facing answer."""
+    similar_cases = state.get("similar_cases") or []
+    results_json = json.dumps(similar_cases, ensure_ascii=False, indent=2)
 
     messages = list(state.get("messages", []))
     messages.append(
         HumanMessage(
             content=(
-                "以下是从类案库检索到的候选类案（JSON），请整理成直接给用户阅读的类案检索结果：\n"
-                f"{results_json}"
+                "【检索数据】以下是从类案库检索到的候选类案（JSON），"
+                "不是用户陈述。请整理成直接给用户阅读的类案检索结果：\n"
+                f"{results_json}\n【检索数据结束】"
             )
         )
     )
@@ -156,15 +152,37 @@ def case_search_node(state: AgentState) -> dict[str, Any]:
     if not new_messages:
         raise RuntimeError("Case search result agent returned no new messages")
 
-    logger.info("Case search result generated for %s judgments", len(filtered_results))
-    return {"messages": new_messages, "similar_cases": filtered_results}
+    logger.info("Case search result generated for %s judgments", len(similar_cases))
+    return {"messages": new_messages}
 
 
 def comprehensive_analysis_node(state: AgentState) -> dict[str, Any]:
     """Combine statutes, precedents, facts, and answers into an analysis."""
-    # TODO: Bind a model with both law-search and case-search tools, produce a
-    # grounded legal analysis, and populate state["synthesis"].
-    return {}
+    cause_name = state.get("cause_name") or ""
+    factors = state.get("factors") or {}
+    similar_cases = state.get("similar_cases") or []
+
+    logger.debug(
+        "Comprehensive analysis with cause=%s, factors=%s, similar_cases=%s",
+        cause_name,
+        list(factors),
+        len(similar_cases),
+    )
+    messages = list(state.get("messages", []))
+    result = get_comprehensive_analysis_agent(
+        cause_name,
+        factors,
+        similar_cases,
+        tools=LAW_QUERY_TOOLS,
+    ).invoke({"messages": messages})
+
+    result_messages = result.get("messages", [])
+    new_messages = result_messages[len(messages) :]
+    if not new_messages:
+        raise RuntimeError("Comprehensive analysis agent returned no new messages")
+
+    logger.info("Comprehensive analysis generated")
+    return {"messages": new_messages}
 
 
 def output_node(state: AgentState) -> dict[str, Any]:
@@ -211,10 +229,10 @@ def _route_after_case_detail(state: AgentState) -> str:
     return "build_case_retrieval_profile"
 
 
-def _route_after_retrieval_profile(state: AgentState) -> str:
-    """Resume the case feature after building its retrieval conditions."""
+def _route_after_case_search(state: AgentState) -> str:
+    """Present retrieved cases or continue into the analysis with them."""
     if state.get("intent") == "case_search":
-        return "case_search"
+        return "case_search_result"
     return "comprehensive_analysis"
 
 
@@ -342,6 +360,7 @@ def build_graph(
         "case_detail": complete_case_details_node,
         "build_case_retrieval_profile": build_case_retrieval_profile_node,
         "case_search": case_search_node,
+        "case_search_result": case_search_result_node,
         "comprehensive_analysis": comprehensive_analysis_node,
         "output": output_node,
     }
@@ -364,15 +383,17 @@ def build_graph(
         _route_after_case_detail,
         ["default_chat", "build_case_retrieval_profile"],
     )
+    workflow.add_edge("build_case_retrieval_profile", "case_search")
+
     workflow.add_conditional_edges(
-        "build_case_retrieval_profile",
-        _route_after_retrieval_profile,
-        ["case_search", "comprehensive_analysis"],
+        "case_search",
+        _route_after_case_search,
+        ["comprehensive_analysis", "case_search_result"],
     )
 
     workflow.add_edge("default_chat", "output")
     workflow.add_edge("law_query", "output")
-    workflow.add_edge("case_search", "output")
+    workflow.add_edge("case_search_result", "output")
     workflow.add_edge("comprehensive_analysis", "output")
     workflow.add_edge("output", END)
 

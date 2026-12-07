@@ -15,11 +15,13 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from src.agent.case_detail import Factor, Intent
+from src.agent.format import format_retrieval_factors
 from src.agent.prompts import (
     CAUSE_ANALYSIS_SYSTEM_PROMPT,
     CASE_ANALYSIS_SYSTEM_PROMPT,
     CASE_RETRIEVAL_PROFILE_SYSTEM_PROMPT,
     CASE_SEARCH_RESULT_SYSTEM_PROMPT,
+    COMPREHENSIVE_ANALYSIS_SYSTEM_PROMPT,
     CORE_FACTOR_ASK_SYSTEM_PROMPT,
     CORE_FACTOR_SYSTEM_PROMPT,
     DEFAULT_CHAT_SYSTEM_PROMPT,
@@ -183,25 +185,6 @@ def get_core_factor_ask_agent(
     )
 
 
-def _format_retrieval_factors(
-    factors: dict[str, Factor],
-) -> str:
-    """Render confirmed factor answers for the retrieval-profile prompt."""
-    blocks: list[str] = []
-    for keyword, factor in factors.items():
-        answer = str(factor.get("answer") or "").strip()
-        if not answer:
-            continue
-
-        lines = [f"### {keyword}"]
-        description = str(factor.get("description") or "").strip()
-        if description:
-            lines.append(f"- 要素说明：{description}")
-        lines.append(f"- 已知回答：{answer}")
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks) or "（暂无已收集的要素回答）"
-
-
 def get_case_retrieval_profile_agent(
     cause_name: str,
     preset_tags: Sequence[str],
@@ -210,7 +193,7 @@ def get_case_retrieval_profile_agent(
     """Build the structured agent that creates semantic and tag queries."""
     system_prompt = CASE_RETRIEVAL_PROFILE_SYSTEM_PROMPT.format(
         cause_name=cause_name,
-        factors=_format_retrieval_factors(factors),
+        factors=format_retrieval_factors(factors),
         preset_tags="、".join(preset_tags) or "（本罪名未配置预设标签）",
         min_tag_count=config.MIN_TAG_COUNT,
         max_tag_count=config.MAX_TAG_COUNT,
@@ -250,6 +233,28 @@ def get_case_search_result_agent():
         model=get_chat_model(LLMScenario.CASE_SEARCH),
         system_prompt=CASE_SEARCH_RESULT_SYSTEM_PROMPT,
         name="case_search_result_agent",
+    )
+
+
+def get_comprehensive_analysis_agent(
+    cause_name: str,
+    factors: dict[str, Factor],
+    similar_cases: Sequence[dict[str, Any]],
+    tools: Sequence[Any] = (),
+):
+    """Build the agent that combines factors, statutes, and cases into an analysis."""
+    system_prompt = COMPREHENSIVE_ANALYSIS_SYSTEM_PROMPT.format(
+        cause_name=cause_name or "未确定",
+        factors=format_retrieval_factors(factors),
+        similar_cases=json.dumps(similar_cases, ensure_ascii=False, indent=2)
+        if similar_cases
+        else "（未检索到类案）",
+    )
+    return create_agent(
+        model=get_chat_model(LLMScenario.CASE_ANALYSIS),
+        tools=list(tools),
+        system_prompt=system_prompt,
+        name="comprehensive_analysis_agent",
     )
 
 

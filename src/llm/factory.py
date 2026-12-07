@@ -16,8 +16,8 @@ from src.llm.providers import (
     DeepSeekProvider,
     DeepSeekNonThinkingProvider,
     LocalVLLMProvider,
+    DeepSeekMaxTokensProvider,
 )
-
 
 class LLMScenario(StrEnum):
     """Business scenarios that use a fixed LLM provider."""
@@ -39,7 +39,7 @@ SCENARIO_PROVIDERS: dict[LLMScenario, type[BaseLLMProvider]] = {
     LLMScenario.INTENT: DeepSeekNonThinkingProvider,
     LLMScenario.LAW_QUERY: DeepSeekProvider,
     LLMScenario.CASE_SEARCH: DeepSeekProvider,
-    LLMScenario.CASE_ANALYSIS: LocalVLLMProvider,
+    LLMScenario.CASE_ANALYSIS: DeepSeekMaxTokensProvider,
     LLMScenario.SUMMARIZATION: LocalVLLMProvider,
     LLMScenario.EXTRACT_CORE_FACTORS: DeepSeekNonThinkingProvider,
     LLMScenario.CAUSE_ANALYSIS: DeepSeekNonThinkingProvider,

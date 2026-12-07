@@ -33,6 +33,7 @@ class DeepSeekProvider(BaseLLMProvider):
     def _build_llm(
         self,
         *,
+        model_args: dict[str, Any] | None = None,
         model_kwargs: dict[str, Any] | None = None,
     ) -> BaseChatModel:
         load_dotenv()
@@ -45,10 +46,12 @@ class DeepSeekProvider(BaseLLMProvider):
             if model_kwargs is not None
             else {}
         )
+        extra_model_args = {"temperature": 0.8, "max_tokens": 4096}
+        extra_model_args.update(model_args or {})
+
         return ChatDeepSeek(
             model='deepseek-flash',
-            temperature=0.8,
-            max_tokens=4096,
+            **extra_model_args,
             **extra_model_kwargs,
         )
 
@@ -57,6 +60,12 @@ class DeepSeekNonThinkingProvider(DeepSeekProvider):
     def get_llm(self) -> BaseChatModel:
         return self._build_llm(
             model_kwargs={"thinking": {"type": "disabled"}},
+        )
+
+class DeepSeekMaxTokensProvider(DeepSeekProvider):
+    def get_llm(self) -> BaseChatModel:
+        return self._build_llm(
+            model_args={"max_tokens": None},
         )
 
 
