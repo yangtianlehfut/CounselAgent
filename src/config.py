@@ -5,6 +5,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 class Config:
     LAW_DB_PATH = Path(os.getenv("LAW_DB_PATH", BASE_DIR / "data" / "db" / "laws.db"))
+    LAW_NAMES_LEVEL_DB_PATH = Path(
+        os.getenv("LAW_NAMES_LEVEL_DB_PATH", BASE_DIR / "data" / "db" / "law_names_level.db")
+    )
     CRIME_DB_PATH = Path(os.getenv("CRIME_DB_PATH", BASE_DIR / "data" / "db" / "crime.db"))
 
     # 向量模型配置（目前只支持 ollama，连接地址等用 ollama 默认配置）
